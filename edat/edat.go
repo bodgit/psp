@@ -49,16 +49,8 @@ func Decrypt(edat []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	mac, err := amctrl.CMAC(h[:0x70])
-	if err != nil {
-		return nil, err
-	}
-
-	d, err := amctrl.NewDecrypter(false, mac, h, 0x70, 0x10)
-	if err != nil {
-		return nil, err
-	}
-
+	mac := amctrl.CMAC(h[:0x70])
+	d := amctrl.NewDecrypter(false, mac, h, 0x70, 0x10)
 	d.Decrypt(0, h[0x30:0x60])
 
 	if o := binary.LittleEndian.Uint32(h[pgdDataOffset:]); o != PGDSize {
@@ -73,10 +65,7 @@ func Decrypt(edat []byte) ([]byte, error) {
 	}
 
 	// The data key comes from the header as just decrypted
-	if d, err = amctrl.NewDecrypter(false, mac, h, 0x70, 0x30); err != nil {
-		return nil, err
-	}
-
+	d = amctrl.NewDecrypter(false, mac, h, 0x70, 0x30)
 	out := bytes.Clone(data[:padded])
 	d.Decrypt(0, out)
 
@@ -127,10 +116,5 @@ func PS1Keys(pgd []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	mac, err := amctrl.CMAC(pgd[:0x70])
-	if err != nil {
-		return nil, err
-	}
-
-	return amctrl.PGDKey(mac, pgd[0x70:0x80])
+	return amctrl.PGDKey(amctrl.CMAC(pgd[:0x70]), pgd[0x70:0x80]), nil
 }

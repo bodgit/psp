@@ -9,26 +9,26 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
-	"encoding/hex"
 
 	"github.com/chmike/cmac-go"
 )
 
-var (
-	// PSP KIRK command 7 keys 0x38, 0x39 and 0x63
-	kirk7Key38 = mustHex("12468D7E1C42209BBA5426835EB03303")
-	kirk7Key39 = mustHex("C43BB6D653EE67493EA95FBC0CED6F8A")
-	kirk7Key63 = mustHex("9C9B1372F8C640CF1C62F5D592DDB582")
+const (
+	// PSP KIRK command 7 keys 0x38, 0x39 and 0x63.
+	kirk7Key38 = "\x12\x46\x8d\x7e\x1c\x42\x20\x9b\xba\x54\x26\x83\x5e\xb0\x33\x03"
+	kirk7Key39 = "\xc4\x3b\xb6\xd6\x53\xee\x67\x49\x3e\xa9\x5f\xbc\x0c\xed\x6f\x8a"
+	kirk7Key63 = "\x9c\x9b\x13\x72\xf8\xc6\x40\xcf\x1c\x62\xf5\xd5\x92\xdd\xb5\x82"
 
-	// PSP AMCTRL hash keys 3, 4 and 5
-	amHashKey3 = mustHex("E350ED1D910A1FD029BB1C3EF34077FB")
-	amHashKey4 = mustHex("135FA47CAB395BA476B8CCA98F3A0445")
-	amHashKey5 = mustHex("678D7FA32A9CA0D1508AD8385E4B017E")
+	// PSP AMCTRL hash keys 3, 4 and 5.
+	amHashKey3 = "\xe3\x50\xed\x1d\x91\x0a\x1f\xd0\x29\xbb\x1c\x3e\xf3\x40\x77\xfb"
+	amHashKey4 = "\x13\x5f\xa4\x7c\xab\x39\x5b\xa4\x76\xb8\xcc\xa9\x8f\x3a\x04\x45"
+	amHashKey5 = "\x67\x8d\x7f\xa3\x2a\x9c\xa0\xd1\x50\x8a\xd8\x38\x5e\x4b\x01\x7e"
 )
 
-// mustHex decodes a constant hex string.
-func mustHex(s string) []byte {
-	b, err := hex.DecodeString(s)
+// newCipher returns the AES cipher for one of the keys above, which are all
+// valid so it can't fail.
+func newCipher(key string) cipher.Block {
+	b, err := aes.NewCipher([]byte(key))
 	if err != nil {
 		panic(err)
 	}
@@ -37,17 +37,15 @@ func mustHex(s string) []byte {
 }
 
 // CMAC returns the AES-CMAC of b with KIRK key 0x38.
-func CMAC(b []byte) ([]byte, error) {
-	cm, err := cmac.New(aes.NewCipher, kirk7Key38)
+func CMAC(b []byte) []byte {
+	cm, err := cmac.New(aes.NewCipher, []byte(kirk7Key38))
 	if err != nil {
-		return nil, err
+		panic(err) // As with newCipher
 	}
 
-	if _, err := cm.Write(b); err != nil {
-		return nil, err
-	}
+	_, _ = cm.Write(b) // A hash.Hash never returns an error
 
-	return cm.Sum(nil), nil
+	return cm.Sum(nil)
 }
 
 // Decrypter decrypts data encrypted with the PSP's AMCTRL scheme.
@@ -65,21 +63,8 @@ func xor(dst, a, b []byte) {
 // NewDecrypter derives the key and IV from the 16 bytes at offset1 and
 // offset2 in header and the header's mac. offset1 is first decrypted with
 // KIRK key 0x63 for an EBOOT.PBP.
-func NewDecrypter(eboot bool, mac, header []byte, offset1, offset2 int) (*Decrypter, error) {
-	key63, err := aes.NewCipher(kirk7Key63)
-	if err != nil {
-		return nil, err
-	}
-
-	key38, err := aes.NewCipher(kirk7Key38)
-	if err != nil {
-		return nil, err
-	}
-
-	key39, err := aes.NewCipher(kirk7Key39)
-	if err != nil {
-		return nil, err
-	}
+func NewDecrypter(eboot bool, mac, header []byte, offset1, offset2 int) *Decrypter {
+	key63, key38, key39 := newCipher(kirk7Key63), newCipher(kirk7Key38), newCipher(kirk7Key39)
 
 	tmp := bytes.Clone(header[offset1 : offset1+aes.BlockSize])
 	if eboot {
@@ -92,13 +77,13 @@ func NewDecrypter(eboot bool, mac, header []byte, offset1, offset2 int) (*Decryp
 
 	xor(d.iv[:], mac, tmp)
 	xor(d.iv[:], d.iv[:], header[offset2:offset2+aes.BlockSize])
-	xor(d.iv[:], d.iv[:], amHashKey3)
-	xor(d.iv[:], d.iv[:], amHashKey5)
+	xor(d.iv[:], d.iv[:], []byte(amHashKey3))
+	xor(d.iv[:], d.iv[:], []byte(amHashKey5))
 
 	key39.Decrypt(d.iv[:], d.iv[:])
-	xor(d.iv[:], d.iv[:], amHashKey4)
+	xor(d.iv[:], d.iv[:], []byte(amHashKey4))
 
-	return d, nil
+	return d
 }
 
 // Decrypt decrypts b in place, starting from block index. len(b) must be a
@@ -128,16 +113,11 @@ func (d *Decrypter) Decrypt(index uint32, b []byte) {
 
 // PGDKey returns the key of a PGD file from its header's mac and the 16
 // encrypted bytes that follow what the mac covers.
-func PGDKey(mac, b []byte) ([]byte, error) {
-	block, err := aes.NewCipher(kirk7Key38)
-	if err != nil {
-		return nil, err
-	}
-
+func PGDKey(mac, b []byte) []byte {
 	key := make([]byte, aes.BlockSize)
-	block.Decrypt(key, b[:aes.BlockSize])
+	newCipher(kirk7Key38).Decrypt(key, b[:aes.BlockSize])
 	xor(key, key, mac)
-	xor(key, key, amHashKey3)
+	xor(key, key, []byte(amHashKey3))
 
-	return key, nil
+	return key
 }

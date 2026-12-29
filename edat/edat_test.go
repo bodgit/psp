@@ -2,7 +2,7 @@ package edat_test
 
 import (
 	"bytes"
-	"crypto/sha1"
+	"crypto/sha1" //nolint:gosec // used by the No-Intro dats
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -67,7 +67,7 @@ func TestDecryptSample(t *testing.T) {
 		t.Skip("PSP_TEST_EDAT and PSP_TEST_EDAT_SHA1 not set")
 	}
 
-	data, err := os.ReadFile(name)
+	data, err := os.ReadFile(name) //nolint:gosec // chosen by whoever runs the test
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestDecryptSample(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := fmt.Sprintf("%x", sha1.Sum(b)); !strings.EqualFold(got, want) {
+	if got := fmt.Sprintf("%x", sha1.Sum(b)); !strings.EqualFold(got, want) { //nolint:gosec
 		t.Errorf("got SHA-1 %s, want %s", got, want)
 	}
 

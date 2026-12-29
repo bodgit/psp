@@ -17,11 +17,14 @@ import (
 // pbp returns a PBP header giving psarOffset, followed by psar at that
 // offset, or straight after the header if that's past psarOffset.
 func pbp(psarOffset uint32, psar []byte) []byte {
-	b := make([]byte, max(psarOffset, 0x28))
+	size := max(int(psarOffset), 0x28)
+
+	b := make([]byte, size+len(psar))
 	copy(b, "\x00PBP")
 	binary.LittleEndian.PutUint32(b[0x24:], psarOffset)
+	copy(b[size:], psar)
 
-	return append(b, psar...)
+	return b
 }
 
 func TestNewReaderInvalid(t *testing.T) {
@@ -64,12 +67,12 @@ func TestReaderSample(t *testing.T) {
 		t.Skip("PSP_TEST_EBOOT not set")
 	}
 
-	f, err := os.Open(name)
+	f, err := os.Open(name) //nolint:gosec // chosen by whoever runs the test
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	fi, err := f.Stat()
 	if err != nil {
@@ -81,7 +84,7 @@ func TestReaderSample(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := sha1.New()
+	h := sha1.New() //nolint:gosec
 
 	n, err := io.Copy(h, ir)
 	if err != nil {
