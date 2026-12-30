@@ -8,9 +8,11 @@
 // left decrypted as Sony encrypts it with a different key for each game. It
 // only starts a game of the right size, so that is changed too.
 //
-// Only discs with a single data track are supported, so not those with CD
-// audio or games on more than one disc. European games with LibCrypt
-// protection are converted, but need the firmware to work around it.
+// Games on more than one disc aren't supported. CD audio is kept as it is, so
+// takes about 10 MB a minute, and needs firmware that lets the emulator play
+// it, as Adrenaline does. Options.AudioEncoder compresses it instead, but the
+// package doesn't include an encoder. European games with LibCrypt protection are
+// converted, but need the firmware to work around it.
 package ps1
 
 import "errors"

@@ -289,6 +289,11 @@ func unpack(t *testing.T, psar []byte) ([]byte, int) {
 		img = append(img, b...)
 	}
 
+	// Any compressed audio is in between
+	for e := psar[0xc00:0x1220]; le.Uint32(e) != 0; e = e[16:] {
+		end = le.Uint32(e) + le.Uint32(e[4:])
+	}
+
 	checkStart(t, psar, blocksOffset+end)
 
 	return img, stored
@@ -533,10 +538,173 @@ func TestNewTemplateUncompressed(t *testing.T) {
 	}
 }
 
+// noise returns sectors of audio.
+func noise(sectors int) []byte {
+	b := make([]byte, sectors*ps1.SectorSize)
+	_, _ = rand.New(rand.NewSource(int64(sectors))).Read(b) //nolint:gosec
+
+	return b
+}
+
+func TestConvertAudio(t *testing.T) {
+	t.Parallel()
+
+	data, track2, track3 := image(2, config), noise(200), noise(33)
+
+	const sheet = `FILE "1.bin" BINARY
+  TRACK 01 MODE2/2352
+    INDEX 01 00:00:00
+FILE "2.bin" BINARY
+  TRACK 02 AUDIO
+    INDEX 00 00:00:00
+    INDEX 01 00:02:00
+FILE "3.bin" BINARY
+  TRACK 03 AUDIO
+    INDEX 01 00:00:00
+`
+
+	d, err := ps1.OpenCue(fstest.MapFS{
+		"a.cue": {Data: []byte(sheet)}, "1.bin": {Data: data}, "2.bin": {Data: track2}, "3.bin": {Data: track3},
+	}, "a.cue")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = d.Close() }()
+
+	psar := section(t, convert(t, d, newTemplate(t), ps1.Options{}), pbp.DataPSAR)
+
+	want := bytes.Join([][]byte{data, track2, track3}, nil)
+	if got, _ := unpack(t, psar); int64(len(want)) != d.Size() || !bytes.HasPrefix(got, want) {
+		t.Error("image isn't the tracks joined together")
+	}
+
+	// 40 sectors, then 200 with a gap of 150, then 33, all after 2 seconds
+	toc := []byte{
+		0x41, 0, 0xa0, 0, 0, 0, 0, 0x01, 0x20, 0x00,
+		0x01, 0, 0xa1, 0, 0, 0, 0, 0x03, 0x00, 0x00,
+		0x01, 0, 0xa2, 0, 0, 0, 0, 0x00, 0x05, 0x48,
+		0x41, 0, 0x01, 0, 0, 0, 0, 0x00, 0x02, 0x00,
+		0x01, 0, 0x02, 0, 0, 0, 0, 0x00, 0x04, 0x40,
+		0x01, 0, 0x03, 0, 0, 0, 0, 0x00, 0x05, 0x15,
+		0,
+	}
+	if got := psar[0x800:][:len(toc)]; !bytes.Equal(got, toc) {
+		t.Errorf("got TOC % x, want % x", got, toc)
+	}
+
+	if got := psar[0x429]; got != 0x20 {
+		t.Errorf("got audio setting %#x, want 0x20", got)
+	}
+}
+
+// xorEncoder stands in for an ATRAC3 encoder: it's reversible, and buffers its
+// input until it's closed.
+type xorEncoder struct {
+	bytes.Buffer
+
+	w io.Writer
+}
+
+func (e *xorEncoder) Close() error {
+	b := e.Bytes()
+	for i := range b {
+		b[i] ^= 0xff
+	}
+
+	_, err := e.w.Write(b[:len(b)-1]) // not a multiple of 16
+
+	return err //nolint:wrapcheck
+}
+
+func audioDisc(t *testing.T) *ps1.Disc {
+	t.Helper()
+
+	d, err := ps1.OpenCue(cueFS(`FILE "a game.bin" BINARY
+TRACK 01 MODE2/2352
+INDEX 01 00:00:00
+FILE "audio.bin" BINARY
+TRACK 02 AUDIO
+INDEX 00 00:00:00
+INDEX 01 00:00:10
+TRACK 03 AUDIO
+INDEX 00 00:00:18
+INDEX 01 00:00:20
+`), "dir/a.cue")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return d
+}
+
+func TestConvertAudioEncoder(t *testing.T) {
+	t.Parallel()
+
+	b := convert(t, audioDisc(t), newTemplate(t), ps1.Options{
+		AudioEncoder: func(w io.Writer) (io.WriteCloser, error) { return &xorEncoder{w: w}, nil },
+	})
+	psar := section(t, b, pbp.DataPSAR)
+	pcm := noise(30)
+
+	if psar[0x429] != 0 {
+		t.Errorf("got setting %#x, want 0", psar[0x429])
+	}
+
+	// The image is the data track, and the gap after it
+	want := append(image(2, config), pcm[:10*ps1.SectorSize]...)
+	if got, _ := unpack(t, psar); !bytes.HasPrefix(got, want) || len(got)-len(want) >= 0x9300 {
+		t.Errorf("got image of %d bytes, want %d", len(got), len(want))
+	}
+
+	for i, want := range [][]byte{pcm[10*ps1.SectorSize : 20*ps1.SectorSize], pcm[20*ps1.SectorSize:]} {
+		entry := psar[0xc00+i*16:]
+		offset, size := binary.LittleEndian.Uint32(entry), binary.LittleEndian.Uint32(entry[4:])
+
+		got := bytes.Clone(psar[0x100000+offset:][:size])
+		for i := range got {
+			got[i] ^= 0xff
+		}
+
+		if offset%16 != 0 || !bytes.Equal(got, want[:len(want)-1]) {
+			t.Errorf("track %d: wrong audio, %d bytes at %#x", i+2, size, offset)
+		}
+	}
+}
+
+func TestConvertAudioEncoderError(t *testing.T) {
+	t.Parallel()
+
+	f, err := os.Create(filepath.Join(t.TempDir(), "EBOOT.PBP"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	err = ps1.Convert(f, audioDisc(t), newTemplate(t), ps1.Options{
+		AudioEncoder: func(io.Writer) (io.WriteCloser, error) { return nil, io.ErrNoProgress },
+	})
+	if !errors.Is(err, io.ErrNoProgress) {
+		t.Errorf("got error %v, want %v", err, io.ErrNoProgress)
+	}
+}
+
+func cueFS(sheet string) fstest.MapFS {
+	return fstest.MapFS{
+		"dir/a.cue":      {Data: []byte(sheet)},
+		"dir/a game.bin": {Data: image(2, config)},
+		"dir/audio.bin":  {Data: noise(30)},
+		"dir/short.bin":  {Data: noise(30)[1:]},
+	}
+}
+
 func TestOpenCue(t *testing.T) {
 	t.Parallel()
 
 	const track = "FILE \"a game.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n"
+
+	const audio = "  TRACK 02 AUDIO\r\n    INDEX 00 00:00:10\r\n    INDEX 01 00:00:20\r\n"
 
 	tests := map[string]struct {
 		cue  string
@@ -546,8 +714,21 @@ func TestOpenCue(t *testing.T) {
 		"BOM":          {"\ufeff" + track, nil},
 		"unquoted":     {strings.ReplaceAll(track, `"`, ""), nil},
 		"lower case":   {strings.ToLower(track), nil},
-		"CD audio":     {track + "FILE \"b.bin\" BINARY\r\n  TRACK 02 AUDIO\r\n", ps1.ErrUnsupported},
-		"audio in one": {track + "  TRACK 02 AUDIO\r\n", ps1.ErrUnsupported},
+		"CD audio":     {track + "FILE \"audio.bin\" BINARY\r\n" + audio, nil},
+		"audio in one": {track + audio, nil},
+		"no index":     {track + "  TRACK 02 AUDIO\r\n", ps1.ErrFormat},
+		"only index 0": {track + "  TRACK 02 AUDIO\r\n    INDEX 00 00:00:10\r\n", ps1.ErrFormat},
+		"past the end": {strings.Replace(track+audio, "00:00:20", "00:00:40", 1), ps1.ErrFormat},
+		"out of order": {strings.Replace(track+audio, "00:00:20", "00:00:00", 1), ps1.ErrFormat},
+		"bad time":     {strings.Replace(track+audio, "00:00:20", "00:00:75", 1), ps1.ErrFormat},
+		"track number": {strings.Replace(track+audio, "TRACK 02", "TRACK 03", 1), ps1.ErrFormat},
+		"index first":  {"INDEX 01 00:00:00\r\n" + track, ps1.ErrFormat},
+		"track first":  {audio + track, ps1.ErrFormat},
+		"pregap":       {track + strings.Replace(audio, "INDEX 00", "PREGAP", 1), ps1.ErrUnsupported},
+		"second data":  {track + strings.Replace(audio, "AUDIO", "MODE2/2352", 1), ps1.ErrUnsupported},
+		"no audio":     {track + "FILE \"c.bin\" BINARY\r\n" + audio, os.ErrNotExist},
+		"part sector":  {track + "FILE \"short.bin\" BINARY\r\n" + audio, ps1.ErrFormat},
+		"empty file":   {"FILE \"b.bin\" BINARY\r\n" + track, ps1.ErrFormat},
 		"audio only":   {strings.Replace(track, "MODE2/2352", "AUDIO", 1), ps1.ErrUnsupported},
 		"2048 sectors": {strings.Replace(track, "2352", "2048", 1), ps1.ErrUnsupported},
 		"WAVE":         {strings.Replace(track, "BINARY", "WAVE", 1), ps1.ErrUnsupported},
@@ -559,9 +740,7 @@ func TestOpenCue(t *testing.T) {
 	}
 
 	for name, tt := range tests {
-		fsys := fstest.MapFS{"dir/a.cue": {Data: []byte(tt.cue)}, "dir/a game.bin": {Data: image(2, config)}}
-
-		d, err := ps1.OpenCue(fsys, "dir/a.cue")
+		d, err := ps1.OpenCue(cueFS(tt.cue), "dir/a.cue")
 		if !errors.Is(err, tt.want) {
 			t.Errorf("%s: got %v, want %v", name, err, tt.want)
 		}

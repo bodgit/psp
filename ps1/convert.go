@@ -27,8 +27,11 @@ const (
 	discMagic      = "PSISOIMG0000"
 	startOffset    = 0x0c // offset of the start data
 	idOffset       = 0x400
+	configOffset   = 0x420
 	tocOffset      = 0x800
 	blocksPointer  = 0xbfc // offset of blocksOffset itself
+	audioOffset    = 0xc00 // table of compressed audio tracks
+	audioEntrySize = 16
 	pgdPointer     = 0x1220
 	regionOffset   = 0x1228
 	titleOffset    = 0x122c
@@ -37,6 +40,12 @@ const (
 	indexEntrySize = 32
 	blocksOffset   = 0x100000
 	startAlign     = 16
+
+	// The emulator plays the audio tracks in the image if configAudio is set
+	// in the byte configAudioOffset of its settings, instead of expecting
+	// them to be separate and compressed.
+	configAudioOffset = 9
+	configAudio       = 0x20
 
 	titleSize = 128
 
@@ -62,6 +71,12 @@ type Options struct {
 	// Overlay and Background are PNGs shown when the game is selected,
 	// normally 310x180 and 480x272. Both are optional.
 	Overlay, Background []byte
+	// AudioEncoder returns a writer that encodes PCM, as it is on a CD, to
+	// bare ATRAC3 frames at 132 kbps (LP2) on w. Close must write what is
+	// left. If it's set the audio tracks are stored like that, as in Sony's
+	// own conversions, which takes about a tenth of the space. If it's nil
+	// they are kept as they are.
+	AudioEncoder func(w io.Writer) (io.WriteCloser, error)
 }
 
 // Convert writes an EBOOT.PBP for the game on d to w, starting at its current
@@ -85,15 +100,28 @@ func Convert(w io.WriteSeeker, d *Disc, t *Template, o Options) error {
 	// Space for the header and index
 	out.write(make([]byte, blocksOffset))
 
-	index, err := writeBlocks(out, d)
+	compressed := d.hasAudio() && o.AudioEncoder != nil
+
+	size := d.Size()
+	if compressed {
+		size = d.tracks[1].start * SectorSize
+	}
+
+	index, err := writeBlocks(out, d, size)
 	if err != nil {
 		return err
 	}
 
-	start := out.seek(0, io.SeekCurrent) - psar
-	padding := -start & (startAlign - 1)
+	out.align(psar)
 
-	out.write(make([]byte, padding))
+	var audio []byte
+	if compressed {
+		if audio, err = o.writeAudio(out, d, psar+blocksOffset); err != nil {
+			return err
+		}
+	}
+
+	start := out.align(psar)
 	out.write(t.start)
 
 	end := out.seek(0, io.SeekCurrent)
@@ -103,7 +131,7 @@ func Convert(w io.WriteSeeker, d *Disc, t *Template, o Options) error {
 
 	out.seek(psar-int64(len(head)), io.SeekStart)
 	out.write(head)
-	out.write(o.discHeader(d, t, start+padding, index))
+	out.write(o.discHeader(d, t, start, index, audio))
 	out.seek(end, io.SeekStart)
 
 	return out.err
@@ -136,6 +164,16 @@ func (s *sink) seek(offset int64, whence int) int64 {
 	}
 
 	return pos
+}
+
+// align pads to a multiple of startAlign from base, returning the offset from
+// it.
+func (s *sink) align(base int64) int64 {
+	offset := s.seek(0, io.SeekCurrent) - base
+	padding := -offset & (startAlign - 1)
+	s.write(make([]byte, padding))
+
+	return offset + padding
 }
 
 // complete checks the options and fills in the defaults.
@@ -221,8 +259,8 @@ func (o *Options) pbpHead(t *Template) ([]byte, []byte, error) {
 }
 
 // discHeader returns the first blocksOffset bytes of DATA.PSAR, start being
-// the offset of the start data.
-func (o *Options) discHeader(d *Disc, t *Template, start int64, index []byte) []byte {
+// the offset of the start data and audio the table of compressed audio tracks.
+func (o *Options) discHeader(d *Disc, t *Template, start int64, index, audio []byte) []byte {
 	b := make([]byte, blocksOffset)
 	le := binary.LittleEndian
 
@@ -231,7 +269,13 @@ func (o *Options) discHeader(d *Disc, t *Template, start int64, index []byte) []
 	le.PutUint32(b[startOffset:], uint32(start)) //nolint:gosec
 	copy(b[idOffset:], "_"+o.ID[:4]+"_"+o.ID[4:])
 	copy(b[tocOffset:], d.toc())
+
+	if d.hasAudio() && len(audio) == 0 {
+		b[configOffset+configAudioOffset] = configAudio
+	}
+
 	le.PutUint32(b[blocksPointer:], blocksOffset)
+	copy(b[audioOffset:], audio)
 	le.PutUint32(b[pgdPointer:], uint32(start)+uint32(t.pgd)) //nolint:gosec
 	le.PutUint32(b[regionOffset:], regionAll)
 	copy(b[titleOffset:], o.Title)
@@ -241,9 +285,9 @@ func (o *Options) discHeader(d *Disc, t *Template, start int64, index []byte) []
 	return b
 }
 
-// writeBlocks compresses the disc image to out, returning the index of its
+// writeBlocks compresses the first size bytes of the disc image to out, returning the index of its
 // blocks.
-func writeBlocks(out *sink, d *Disc) ([]byte, error) {
+func writeBlocks(out *sink, d *Disc, size int64) ([]byte, error) {
 	var (
 		index []byte
 		pos   uint32
@@ -256,9 +300,9 @@ func writeBlocks(out *sink, d *Disc) ([]byte, error) {
 
 	block := make([]byte, blockSize)
 
-	for off := int64(0); off < d.Size() && out.err == nil; off += blockSize {
+	for off := int64(0); off < size && out.err == nil; off += blockSize {
 		// The last block is padded with zeros
-		n := min(blockSize, d.Size()-off)
+		n := min(blockSize, size-off)
 		clear(block[n:])
 
 		if err := readFullAt(d.r, block[:n], off); err != nil {
@@ -272,12 +316,12 @@ func writeBlocks(out *sink, d *Disc) ([]byte, error) {
 
 		out.write(data)
 
-		size := uint32(len(data)) //nolint:gosec // at most blockSize
+		n32 := uint32(len(data)) //nolint:gosec // at most blockSize
 		entry := make([]byte, indexEntrySize)
 		binary.LittleEndian.PutUint32(entry, pos)
-		binary.LittleEndian.PutUint32(entry[4:], size)
+		binary.LittleEndian.PutUint32(entry[4:], n32)
 		index = append(index, entry...)
-		pos += size
+		pos += n32
 	}
 
 	return index, nil

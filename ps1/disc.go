@@ -19,6 +19,7 @@ const (
 	secondsPerMin   = 60
 	pregapFrames    = 2 * framesPerSecond
 	maxFrames       = 100*secondsPerMin*framesPerSecond - 1 // 99:59:74
+	maxTracks       = 99
 
 	// Layout of a raw sector. The data of a mode 2 sector follows an extra
 	// subheader.
@@ -44,22 +45,39 @@ const (
 // discIDRegexp matches the name of a game's program, such as SLUS_013.42.
 var discIDRegexp = regexp.MustCompile(`(?i)\b([A-Z]{4})[_-]([0-9]{3})\.?([0-9]{2})\b`)
 
-// Disc is an image of a disc with a single data track, of raw sectors.
+// Disc is an image of a disc, of raw sectors. It has a data track and maybe
+// audio tracks.
 type Disc struct {
 	r       io.ReaderAt
 	sectors int64
+	tracks  []track
 	mode    byte
 	closer  io.Closer
 }
 
-// NewDisc returns the disc whose image is the first size bytes of r. The
-// image must be of raw 2352-byte sectors.
+type track struct {
+	start int64 // sector, after any gap before it
+	audio bool
+}
+
+// NewDisc returns the disc with a single data track whose image is the first
+// size bytes of r. The image must be of raw 2352-byte sectors.
 func NewDisc(r io.ReaderAt, size int64) (*Disc, error) {
+	return newDisc(r, size, []track{{}})
+}
+
+func newDisc(r io.ReaderAt, size int64, tracks []track) (*Disc, error) {
 	if size <= 0 || size%SectorSize != 0 {
 		return nil, fmt.Errorf("%w: image of %d bytes isn't whole %d-byte sectors", ErrFormat, size, SectorSize)
 	}
 
-	d := &Disc{r: r, sectors: size / SectorSize}
+	d := &Disc{r: r, sectors: size / SectorSize, tracks: tracks}
+
+	for i := 1; i < len(tracks); i++ {
+		if tracks[i].start <= tracks[i-1].start {
+			return nil, fmt.Errorf("%w: track %d starts before track %d", ErrFormat, i+1, i)
+		}
+	}
 
 	if d.sectors > maxFrames-pregapFrames {
 		return nil, fmt.Errorf("%w: %d sectors is too long", ErrUnsupported, d.sectors)
@@ -207,29 +225,57 @@ func (d *Disc) data(n int64) ([]byte, error) {
 	return b[mode2DataOffset:][:dataSize], nil
 }
 
+// hasAudio returns whether there are any audio tracks.
+func (d *Disc) hasAudio() bool {
+	return len(d.tracks) > 1
+}
+
 // toc returns the table of contents, as in the lead-in of the disc: the first
-// and last tracks, the end of the disc, and the only track.
+// and last tracks, the end of the disc, and then each track.
 func (d *Disc) toc() []byte {
 	const (
-		dataTrack = 0x41
-		typeXA    = 0x20
+		dataTrack  = 0x41
+		audioTrack = 0x01
+		typeXA     = 0x20
+		first      = 0xa0
+		last       = 0xa1
+		end        = 0xa2
+		entrySize  = 10
 	)
+
+	bcd := func(n int64) byte { return byte(n/10<<4 | n%10) } //nolint:gosec // n < 100
+
+	kind := func(t track) byte {
+		if t.audio {
+			return audioTrack
+		}
+
+		return dataTrack
+	}
+
+	b := make([]byte, 0, (len(d.tracks)+3)*entrySize)
+	position := func(kind, point byte, sector int64) {
+		sector += pregapFrames
+		b = append(b, kind, 0, point, 0, 0, 0, 0,
+			bcd(sector/framesPerSecond/secondsPerMin), bcd(sector/framesPerSecond%secondsPerMin), bcd(sector%framesPerSecond))
+	}
 
 	var discType byte
 	if d.mode == 2 {
 		discType = typeXA
 	}
 
-	end := d.sectors + pregapFrames
-	bcd := func(n int64) byte { return byte(n/10<<4 | n%10) } //nolint:gosec // n < 100
+	lastKind := kind(d.tracks[len(d.tracks)-1])
 
-	return []byte{
-		dataTrack, 0, 0xa0, 0, 0, 0, 0, 1, discType, 0,
-		dataTrack, 0, 0xa1, 0, 0, 0, 0, 1, 0, 0,
-		dataTrack, 0, 0xa2, 0, 0, 0, 0,
-		bcd(end / framesPerSecond / secondsPerMin), bcd(end / framesPerSecond % secondsPerMin), bcd(end % framesPerSecond),
-		dataTrack, 0, 1, 0, 0, 0, 0, 0, 2, 0,
+	b = append(b, dataTrack, 0, first, 0, 0, 0, 0, 1, discType, 0)
+	b = append(b, lastKind, 0, last, 0, 0, 0, 0, bcd(int64(len(d.tracks))), 0, 0)
+	position(lastKind, end, d.sectors)
+
+	for i, t := range d.tracks {
+		position(kind(t), bcd(int64(i+1)), t.start)
 	}
+
+	return b
 }
 
 func readFullAt(r io.ReaderAt, b []byte, off int64) error {
