@@ -272,14 +272,16 @@ func unpack(t *testing.T, psar []byte) ([]byte, int) {
 
 		end = offset + size
 
-		b := psar[blocksOffset+offset:][:size]
-		if size == blockSize {
+		switch size {
+		case blockSize:
+			t.Error("block that isn't compressed")
+		case blockSize + 5:
 			stored++
-		} else {
-			var err error
-			if b, err = io.ReadAll(flate.NewReader(bytes.NewReader(b))); err != nil {
-				t.Fatal(err)
-			}
+		}
+
+		b, err := io.ReadAll(flate.NewReader(bytes.NewReader(psar[blocksOffset+offset:][:size])))
+		if err != nil {
+			t.Fatal(err)
 		}
 
 		if len(b) != blockSize {

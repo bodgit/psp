@@ -343,8 +343,13 @@ func newCompressor() (*compressor, error) {
 	return c, nil
 }
 
-// compress returns block compressed, or as it is if that isn't smaller, which
-// POPS tells from its size. The result is only valid until the next call.
+// compress returns block compressed. The result is only valid until the next
+// call.
+//
+// Sony stores a block that doesn't get smaller as it is, which POPS tells from
+// its size. That doesn't work with Adrenaline, which decompresses every block,
+// so it's a single stored deflate block instead. That's slightly larger than
+// the block, but as small as valid data can be.
 func (c *compressor) compress(block []byte) ([]byte, error) {
 	c.b.Reset()
 	c.w.Reset(&c.b)
@@ -358,7 +363,15 @@ func (c *compressor) compress(block []byte) ([]byte, error) {
 	}
 
 	if c.b.Len() >= len(block) {
-		return block, nil
+		const final = 1
+
+		n := uint16(len(block)) //nolint:gosec // blockSize
+
+		c.b.Reset()
+		c.b.WriteByte(final)
+		c.b.Write(binary.LittleEndian.AppendUint16(nil, n))
+		c.b.Write(binary.LittleEndian.AppendUint16(nil, ^n))
+		c.b.Write(block)
 	}
 
 	return c.b.Bytes(), nil
