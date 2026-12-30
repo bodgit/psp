@@ -1,4 +1,4 @@
-// Package pbp reads the header of PBP files, the container used for PSP
+// Package pbp reads and writes the header of PBP files, the container used for PSP
 // applications and games, and for PS1 games on the PSP.
 package pbp
 
@@ -95,6 +95,18 @@ func ParseHeader(b []byte) (*Header, error) {
 	}
 
 	return h, nil
+}
+
+// AppendBinary appends the header to b, as it is at the start of a PBP.
+func (h *Header) AppendBinary(b []byte) ([]byte, error) {
+	b = append(b, magic...)
+	b = binary.LittleEndian.AppendUint32(b, h.Version)
+
+	for _, o := range h.Offsets {
+		b = binary.LittleEndian.AppendUint32(b, o)
+	}
+
+	return b, nil
 }
 
 // Bounds returns the offset and size of a section in a PBP of size bytes.

@@ -1,0 +1,27 @@
+// Package ps1 converts PS1 disc images to the EBOOT.PBP files the PSP and
+// Vita run PS1 games from. The result isn't signed, so it needs custom
+// firmware on a PSP, or Adrenaline on a Vita.
+//
+// The converted file needs a program to start the PSP's PS1 emulator, which
+// isn't included as it belongs to Sony. It's copied from the EBOOT.PBP of any
+// single-disc PS1 Classic from the PlayStation Store, see NewTemplate, and is
+// left decrypted as Sony encrypts it with a different key for each game. It
+// only starts a game of the right size, so that is changed too.
+//
+// Only discs with a single data track are supported, so not those with CD
+// audio or games on more than one disc. European games with LibCrypt
+// protection are converted, but need the firmware to work around it.
+package ps1
+
+import "errors"
+
+var (
+	// ErrFormat is returned for files that aren't in the expected format.
+	ErrFormat = errors.New("ps1: invalid format")
+	// ErrUnsupported is returned for discs that can't be converted.
+	ErrUnsupported = errors.New("ps1: unsupported disc")
+	// ErrNoID is returned if the disc doesn't say what its ID is.
+	ErrNoID = errors.New("ps1: no disc ID found")
+	// ErrOption is returned for Options that can't be used.
+	ErrOption = errors.New("ps1: invalid option")
+)

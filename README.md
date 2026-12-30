@@ -4,13 +4,21 @@ Golang packages for the file formats used by the Sony PSP.
 
 | Package | Description |
 |---|---|
-| [`pbp`](pbp) | Reads the header of PBP files, the container for games and applications |
+| [`pbp`](pbp) | Reads and writes the header of PBP files, the container for games and applications |
 | [`iso`](iso) | Reads the ISO image in the `EBOOT.PBP` of a game from the PlayStation Store |
 | [`cso`](cso) | Reads and writes CSO (CISO) compressed ISO images |
+| [`ps1`](ps1) | Converts a PS1 disc image (`.bin/.cue`) to an `EBOOT.PBP`, for discs with a single data track |
 | [`edat`](edat) | Decrypts EDAT files, and derives the keys used by PC Engine, Neo Geo and PS1 games |
 
 To get these files out of a `.pkg` file, use
 [github.com/bodgit/vitapkg](https://github.com/bodgit/vitapkg).
+
+## Converting PS1 games
+
+The `ps1` package needs the `EBOOT.PBP` of any single-disc PS1 Classic from the
+PlayStation Store, as converted games use the same program to start the PS1
+emulator and it can't be included here. Converted games aren't signed, so they
+need custom firmware on a PSP, or Adrenaline on a Vita.
 
 ## Licence
 

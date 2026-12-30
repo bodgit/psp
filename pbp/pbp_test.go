@@ -1,6 +1,7 @@
 package pbp_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"testing"
@@ -22,9 +23,15 @@ func header(offsets ...uint32) []byte {
 func TestHeader(t *testing.T) {
 	t.Parallel()
 
-	h, err := pbp.ParseHeader(header(0x28, 0x100, 0x180, 0x180, 0x180, 0x200, 0x200, 0x300))
+	b := header(0x28, 0x100, 0x180, 0x180, 0x180, 0x200, 0x200, 0x300)
+
+	h, err := pbp.ParseHeader(b)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if got, err := h.AppendBinary(nil); err != nil || !bytes.Equal(got, b) {
+		t.Errorf("AppendBinary: got % x, %v, want % x", got, err, b)
 	}
 
 	if h.Version != 0x10000 {
