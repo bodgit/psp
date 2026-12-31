@@ -8,11 +8,15 @@
 // left decrypted as Sony encrypts it with a different key for each game. It
 // only starts a game of the right size, so that is changed too.
 //
-// Games on more than one disc aren't supported. CD audio is kept as it is, so
-// takes about 10 MB a minute, and needs firmware that lets the emulator play
-// it, as Adrenaline does. Options.AudioEncoder compresses it instead, but the
-// package doesn't include an encoder. European games with LibCrypt protection are
-// converted, but need the firmware to work around it.
+// A game can be on up to MaxDiscs discs, which all go in the same file and are
+// changed from the emulator's menu. The template can still be a single-disc
+// game.
+//
+// CD audio is kept as it is, so takes about 10 MB a minute, and needs firmware
+// that lets the emulator play it, as Adrenaline does. Options.AudioEncoder
+// compresses it instead, but the package doesn't include an encoder. European
+// games with LibCrypt protection are converted, but need the firmware to work
+// around it.
 package ps1
 
 import "errors"

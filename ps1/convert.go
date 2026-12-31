@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -60,7 +61,8 @@ var idRegexp = regexp.MustCompile(`^[A-Z]{4}[0-9]{5}$`)
 // Options are the details of the converted game.
 type Options struct {
 	// ID is the game's ID, such as SLUS01342. If empty it's read from the
-	// disc, see Disc.ID. The game's directory should have the same name.
+	// first disc, see Disc.ID. The game's directory should have the same
+	// name. Each of the other discs uses its own ID, or this if it has none.
 	ID string
 	// Title is the name shown for the game, at most 127 bytes. If empty the
 	// ID is used.
@@ -79,12 +81,17 @@ type Options struct {
 	AudioEncoder func(w io.Writer) (io.WriteCloser, error)
 }
 
-// Convert writes an EBOOT.PBP for the game on d to w, starting at its current
-// position, with the parts that aren't specific to the game from t. The index
-// comes before the disc image and is only known once that has been written, so
-// w doesn't hold a valid file until Convert returns.
-func Convert(w io.WriteSeeker, d *Disc, t *Template, o Options) error {
-	if err := o.complete(d); err != nil {
+// Convert writes an EBOOT.PBP for a game to w, starting at its current
+// position, with the parts that aren't specific to the game from t. A game can
+// be on up to MaxDiscs discs, given in order. Parts of the file are only known
+// once the discs have been written, so w doesn't hold a valid file until
+// Convert returns.
+func Convert(w io.WriteSeeker, t *Template, o Options, discs ...*Disc) error {
+	if len(discs) == 0 || len(discs) > MaxDiscs {
+		return fmt.Errorf("%w: %d discs", ErrOption, len(discs))
+	}
+
+	if err := o.complete(discs[0]); err != nil {
 		return err
 	}
 
@@ -94,47 +101,52 @@ func Convert(w io.WriteSeeker, d *Disc, t *Template, o Options) error {
 	}
 
 	out := &sink{w: w}
-	psar := out.seek(0, io.SeekCurrent) + int64(len(head))
+	begin := out.seek(0, io.SeekCurrent)
+	psar := begin + int64(len(head))
 
 	out.write(head)
-	// Space for the header and index
-	out.write(make([]byte, blocksOffset))
 
-	compressed := d.hasAudio() && o.AudioEncoder != nil
-
-	size := d.Size()
-	if compressed {
-		size = d.tracks[1].start * SectorSize
+	if len(discs) == 1 {
+		err = o.writeSingle(out, discs[0], t, psar)
+	} else {
+		err = o.writeMulti(out, discs, t, psar)
 	}
 
-	index, err := writeBlocks(out, d, size)
 	if err != nil {
 		return err
 	}
 
-	out.align(psar)
+	end := out.seek(0, io.SeekCurrent)
+	if end-psar > math.MaxUint32 {
+		return fmt.Errorf("%w: discs are too large", ErrUnsupported)
+	}
 
-	var audio []byte
-	if compressed {
-		if audio, err = o.writeAudio(out, d, psar+blocksOffset); err != nil {
-			return err
-		}
+	t.check.set(loader, uint32(end-psar)) //nolint:gosec // checked above
+
+	out.seek(begin, io.SeekStart)
+	out.write(head)
+	out.seek(end, io.SeekStart)
+
+	return out.err
+}
+
+// writeSingle writes the DATA.PSAR of a game on one disc, at psar.
+func (o *Options) writeSingle(out *sink, d *Disc, t *Template, psar int64) error {
+	h, err := o.writeDisc(out, d, o.ID)
+	if err != nil {
+		return err
 	}
 
 	start := out.align(psar)
 	out.write(t.start)
 
-	end := out.seek(0, io.SeekCurrent)
+	// A disc is at most 1 GiB, so these can't overflow
+	binary.LittleEndian.PutUint32(h[startOffset:], uint32(start))              //nolint:gosec
+	binary.LittleEndian.PutUint32(h[pgdPointer:], uint32(start)+uint32(t.pgd)) //nolint:gosec
 
-	// A disc is at most 1 GiB, so this can't overflow
-	t.check.set(loader, uint32(end-psar)) //nolint:gosec
+	out.writeAt(h, psar)
 
-	out.seek(psar-int64(len(head)), io.SeekStart)
-	out.write(head)
-	out.write(o.discHeader(d, t, start, index, audio))
-	out.seek(end, io.SeekStart)
-
-	return out.err
+	return nil
 }
 
 // sink writes to w until there's an error, which it keeps.
@@ -166,11 +178,23 @@ func (s *sink) seek(offset int64, whence int) int64 {
 	return pos
 }
 
+// writeAt writes b at offset, then returns to where it was.
+func (s *sink) writeAt(b []byte, offset int64) {
+	pos := s.seek(0, io.SeekCurrent)
+	s.seek(offset, io.SeekStart)
+	s.write(b)
+	s.seek(pos, io.SeekStart)
+}
+
 // align pads to a multiple of startAlign from base, returning the offset from
 // it.
 func (s *sink) align(base int64) int64 {
+	return s.alignTo(base, startAlign)
+}
+
+func (s *sink) alignTo(base, align int64) int64 {
 	offset := s.seek(0, io.SeekCurrent) - base
-	padding := -offset & (startAlign - 1)
+	padding := -offset & (align - 1)
 	s.write(make([]byte, padding))
 
 	return offset + padding
@@ -258,16 +282,41 @@ func (o *Options) pbpHead(t *Template) ([]byte, []byte, error) {
 	return head, head[h.Offsets[pbp.DataPSP]:], nil
 }
 
-// discHeader returns the first blocksOffset bytes of DATA.PSAR, start being
-// the offset of the start data and audio the table of compressed audio tracks.
-func (o *Options) discHeader(d *Disc, t *Template, start int64, index, audio []byte) []byte {
+// writeDisc writes a disc, leaving space for its header, which it returns.
+func (o *Options) writeDisc(out *sink, d *Disc, id string) ([]byte, error) {
+	base := out.seek(0, io.SeekCurrent) + blocksOffset
+	out.write(make([]byte, blocksOffset))
+
+	compressed := d.hasAudio() && o.AudioEncoder != nil
+
+	size := d.Size()
+	if compressed {
+		size = d.tracks[1].start * SectorSize
+	}
+
+	index, err := writeBlocks(out, d, size)
+	if err != nil {
+		return nil, err
+	}
+
+	var audio []byte
+	if compressed {
+		if audio, err = o.writeAudio(out, d, base); err != nil {
+			return nil, err
+		}
+	}
+
+	return o.discHeader(d, id, index, audio), out.err
+}
+
+// discHeader returns the first blocksOffset bytes of a disc, other than the
+// offsets of the start data. audio is the table of compressed audio tracks.
+func (o *Options) discHeader(d *Disc, id string, index, audio []byte) []byte {
 	b := make([]byte, blocksOffset)
 	le := binary.LittleEndian
 
-	// A disc is at most 1 GiB, so these can't overflow
 	copy(b, discMagic)
-	le.PutUint32(b[startOffset:], uint32(start)) //nolint:gosec
-	copy(b[idOffset:], "_"+o.ID[:4]+"_"+o.ID[4:])
+	copy(b[idOffset:], programID(id))
 	copy(b[tocOffset:], d.toc())
 
 	if d.hasAudio() && len(audio) == 0 {
@@ -276,13 +325,17 @@ func (o *Options) discHeader(d *Disc, t *Template, start int64, index, audio []b
 
 	le.PutUint32(b[blocksPointer:], blocksOffset)
 	copy(b[audioOffset:], audio)
-	le.PutUint32(b[pgdPointer:], uint32(start)+uint32(t.pgd)) //nolint:gosec
 	le.PutUint32(b[regionOffset:], regionAll)
 	copy(b[titleOffset:], o.Title)
 	le.PutUint32(b[parentalOffset:], parentalLevel)
 	copy(b[indexOffset:], index)
 
 	return b
+}
+
+// programID returns an ID as it is in the headers, such as _SLUS_01342.
+func programID(id string) string {
+	return "_" + id[:4] + "_" + id[4:]
 }
 
 // writeBlocks compresses the first size bytes of the disc image to out, returning the index of its

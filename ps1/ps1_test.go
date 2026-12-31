@@ -25,6 +25,7 @@ const (
 	psarOffset   = 0x400
 	blocksOffset = 0x100000
 	gameID       = "SLUS01342"
+	gameTitle    = "A Game™"
 	config       = "BOOT = cdrom:\\SLUS_013.42;1\r\nTCB = 4\r\n"
 )
 
@@ -176,7 +177,7 @@ func newTemplate(t *testing.T) *ps1.Template {
 }
 
 // convert returns what Convert writes after a prefix, which it must keep.
-func convert(t *testing.T, d *ps1.Disc, tmpl *ps1.Template, o ps1.Options) []byte {
+func convert(t *testing.T, tmpl *ps1.Template, o ps1.Options, discs ...*ps1.Disc) []byte {
 	t.Helper()
 
 	f, err := os.Create(filepath.Join(t.TempDir(), "EBOOT.PBP"))
@@ -192,7 +193,7 @@ func convert(t *testing.T, d *ps1.Disc, tmpl *ps1.Template, o ps1.Options) []byt
 		t.Fatal(err)
 	}
 
-	if err := ps1.Convert(f, d, tmpl, o); err != nil {
+	if err := ps1.Convert(f, tmpl, o, discs...); err != nil {
 		t.Fatal(err)
 	}
 
@@ -232,12 +233,12 @@ func section(t *testing.T, b []byte, s pbp.Section) []byte {
 }
 
 // checkStart checks that the start data follows blocks ending at end.
-func checkStart(t *testing.T, psar []byte, end uint32) {
+func checkStart(t *testing.T, psar []byte, end uint32, startPointer, pgdPointer int) {
 	t.Helper()
 
 	le := binary.LittleEndian
 
-	start := le.Uint32(psar[0x0c:])
+	start := le.Uint32(psar[startPointer:])
 	if start < end || start >= end+16 || start%16 != 0 {
 		t.Errorf("start data at %#x, blocks end at %#x", start, end)
 	}
@@ -246,7 +247,7 @@ func checkStart(t *testing.T, psar []byte, end uint32) {
 		t.Error("no start data")
 	}
 
-	if pgd := le.Uint32(psar[0x1220:]); !bytes.HasPrefix(psar[pgd:], []byte("\x00PGD")) {
+	if pgd := le.Uint32(psar[pgdPointer:]); !bytes.HasPrefix(psar[pgd:], []byte("\x00PGD")) {
 		t.Errorf("no PGD at %#x", pgd)
 	}
 }
@@ -254,6 +255,16 @@ func checkStart(t *testing.T, psar []byte, end uint32) {
 // unpack returns the disc image in a DATA.PSAR and how many of its blocks are
 // stored, checking it's followed by the start data.
 func unpack(t *testing.T, psar []byte) ([]byte, int) {
+	t.Helper()
+
+	img, stored, end := unpackDisc(t, psar)
+	checkStart(t, psar, end, 0x0c, 0x1220)
+
+	return img, stored
+}
+
+// unpackDisc also returns where the disc ends.
+func unpackDisc(t *testing.T, psar []byte) ([]byte, int, uint32) {
 	t.Helper()
 
 	var (
@@ -296,15 +307,13 @@ func unpack(t *testing.T, psar []byte) ([]byte, int) {
 		end = le.Uint32(e) + le.Uint32(e[4:])
 	}
 
-	checkStart(t, psar, blocksOffset+end)
-
-	return img, stored
+	return img, stored, blocksOffset + end
 }
 
 func TestConvert(t *testing.T) {
 	t.Parallel()
 
-	b := convert(t, disc(t, image(2, config)), newTemplate(t), ps1.Options{Title: "A Game™", Background: []byte("PIC1")})
+	b := convert(t, newTemplate(t), ps1.Options{Title: gameTitle, Background: []byte("PIC1")}, disc(t, image(2, config)))
 
 	h, err := pbp.ParseHeader(b)
 	if err != nil {
@@ -330,7 +339,7 @@ func TestConvert(t *testing.T) {
 	}
 
 	sfo := section(t, b, pbp.ParamSFO)
-	for _, want := range []string{"SLUS01342\x00", "A Game™\x00", "ME\x00"} {
+	for _, want := range []string{"SLUS01342\x00", gameTitle + "\x00", "ME\x00"} {
 		if !bytes.Contains(sfo, []byte(want)) {
 			t.Errorf("PARAM.SFO doesn't have %q", want)
 		}
@@ -341,14 +350,14 @@ func TestConvertDisc(t *testing.T) {
 	t.Parallel()
 
 	img := image(2, config)
-	b := convert(t, disc(t, img), newTemplate(t), ps1.Options{Title: "A Game™"})
+	b := convert(t, newTemplate(t), ps1.Options{Title: gameTitle}, disc(t, img))
 	psar := section(t, b, pbp.DataPSAR)
 
 	if want := "_SLUS_01342\x00"; !bytes.HasPrefix(psar[0x400:], []byte(want)) {
 		t.Errorf("got ID %q, want %q", psar[0x400:][:len(want)], want)
 	}
 
-	if want := "A Game™\x00"; !bytes.HasPrefix(psar[0x122c:], []byte(want)) {
+	if want := gameTitle + "\x00"; !bytes.HasPrefix(psar[0x122c:], []byte(want)) {
 		t.Errorf("got title %q, want %q", psar[0x122c:][:len(want)], want)
 	}
 
@@ -374,7 +383,7 @@ func TestConvertStored(t *testing.T) {
 
 	// The third block is now all random
 	img := append(image(2, config), image(2, "")[32*ps1.SectorSize:]...)
-	b := convert(t, disc(t, img), newTemplate(t), ps1.Options{})
+	b := convert(t, newTemplate(t), ps1.Options{}, disc(t, img))
 
 	got, stored := unpack(t, section(t, b, pbp.DataPSAR))
 	if !bytes.Equal(got, img) || stored != 0 {
@@ -383,7 +392,7 @@ func TestConvertStored(t *testing.T) {
 	}
 
 	_, _ = rand.New(rand.NewSource(2)).Read(img[32*ps1.SectorSize:]) //nolint:gosec
-	b = convert(t, disc(t, img), newTemplate(t), ps1.Options{})
+	b = convert(t, newTemplate(t), ps1.Options{}, disc(t, img))
 
 	if got, stored = unpack(t, section(t, b, pbp.DataPSAR)); !bytes.Equal(got, img) || stored != 1 {
 		t.Errorf("image same %v, %d stored, want 1", bytes.Equal(got, img), stored)
@@ -413,7 +422,7 @@ func TestConvertOptions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := ps1.Convert(f, disc(t, image(2, tt.cnf)), newTemplate(t), tt.o); !errors.Is(err, tt.want) {
+		if err := ps1.Convert(f, newTemplate(t), tt.o, disc(t, image(2, tt.cnf))); !errors.Is(err, tt.want) {
 			t.Errorf("%s: got %v, want %v", name, err, tt.want)
 		}
 
@@ -532,7 +541,7 @@ func TestNewTemplateUncompressed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b = convert(t, disc(t, image(2, "")), tmpl, ps1.Options{ID: "SLUS01342"})
+	b = convert(t, tmpl, ps1.Options{ID: "SLUS01342"}, disc(t, image(2, "")))
 	want := loader(len(section(t, b, pbp.DataPSAR)))
 
 	if got := string(bytes.TrimRight(section(t, b, pbp.DataPSP), "\x00")); got != want {
@@ -574,7 +583,7 @@ FILE "3.bin" BINARY
 
 	defer func() { _ = d.Close() }()
 
-	psar := section(t, convert(t, d, newTemplate(t), ps1.Options{}), pbp.DataPSAR)
+	psar := section(t, convert(t, newTemplate(t), ps1.Options{}, d), pbp.DataPSAR)
 
 	want := bytes.Join([][]byte{data, track2, track3}, nil)
 	if got, _ := unpack(t, psar); int64(len(want)) != d.Size() || !bytes.HasPrefix(got, want) {
@@ -643,9 +652,9 @@ INDEX 01 00:00:20
 func TestConvertAudioEncoder(t *testing.T) {
 	t.Parallel()
 
-	b := convert(t, audioDisc(t), newTemplate(t), ps1.Options{
+	b := convert(t, newTemplate(t), ps1.Options{
 		AudioEncoder: func(w io.Writer) (io.WriteCloser, error) { return &xorEncoder{w: w}, nil },
-	})
+	}, audioDisc(t))
 	psar := section(t, b, pbp.DataPSAR)
 	pcm := noise(30)
 
@@ -684,9 +693,9 @@ func TestConvertAudioEncoderError(t *testing.T) {
 
 	defer func() { _ = f.Close() }()
 
-	err = ps1.Convert(f, audioDisc(t), newTemplate(t), ps1.Options{
+	err = ps1.Convert(f, newTemplate(t), ps1.Options{
 		AudioEncoder: func(io.Writer) (io.WriteCloser, error) { return nil, io.ErrNoProgress },
-	})
+	}, audioDisc(t))
 	if !errors.Is(err, io.ErrNoProgress) {
 		t.Errorf("got error %v, want %v", err, io.ErrNoProgress)
 	}
@@ -788,7 +797,7 @@ func TestConvertSample(t *testing.T) {
 
 	defer func() { _ = d.Close() }()
 
-	img, _ := unpack(t, section(t, convert(t, d, tmpl, ps1.Options{}), pbp.DataPSAR))
+	img, _ := unpack(t, section(t, convert(t, tmpl, ps1.Options{}, d), pbp.DataPSAR))
 	if int64(len(img)) < d.Size() || int64(len(img)) >= d.Size()+blockSize {
 		t.Errorf("image is %d bytes, want %d", len(img), d.Size())
 	}
