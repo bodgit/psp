@@ -362,7 +362,12 @@ func (c *compressor) compress(block []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ps1: %w", err)
 	}
 
-	if c.b.Len() >= len(block) {
+	b, err := splitRepeats(c.b.Bytes())
+	if err != nil {
+		return nil, err
+	}
+
+	if len(b) >= len(block) {
 		const final = 1
 
 		n := uint16(len(block)) //nolint:gosec // blockSize
@@ -372,7 +377,9 @@ func (c *compressor) compress(block []byte) ([]byte, error) {
 		c.b.Write(binary.LittleEndian.AppendUint16(nil, n))
 		c.b.Write(binary.LittleEndian.AppendUint16(nil, ^n))
 		c.b.Write(block)
+
+		b = c.b.Bytes()
 	}
 
-	return c.b.Bytes(), nil
+	return b, nil
 }

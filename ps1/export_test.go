@@ -133,3 +133,6 @@ func scrambleKeys(b, keys, key []byte) {
 	copy(b[loaderHashOffset+0x10:], s[0x20:0x24])
 	copy(b[loaderIDOffset:], s[:0x10])
 }
+
+// SplitRepeats is splitRepeats.
+var SplitRepeats = splitRepeats //nolint:gochecknoglobals
