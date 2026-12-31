@@ -39,8 +39,11 @@ const (
 	parentalOffset = 0x12ac
 	indexOffset    = 0x4000
 	indexEntrySize = 32
-	blocksOffset   = 0x100000
-	startAlign     = 16
+
+	// Set in the index for blocks that stripBlock changed.
+	indexFlagOffset = 6
+	blocksOffset    = 0x100000
+	startAlign      = 16
 
 	// The emulator plays the audio tracks in the image if configAudio is set
 	// in the byte configAudioOffset of its settings, instead of expecting
@@ -362,6 +365,8 @@ func writeBlocks(out *sink, d *Disc, size int64) ([]byte, error) {
 			return nil, err
 		}
 
+		stripped := stripBlock(block, off/SectorSize)
+
 		data, err := c.compress(block)
 		if err != nil {
 			return nil, err
@@ -373,6 +378,11 @@ func writeBlocks(out *sink, d *Disc, size int64) ([]byte, error) {
 		entry := make([]byte, indexEntrySize)
 		binary.LittleEndian.PutUint32(entry, pos)
 		binary.LittleEndian.PutUint32(entry[4:], n32)
+
+		if stripped {
+			entry[indexFlagOffset] = 1
+		}
+
 		index = append(index, entry...)
 		pos += n32
 	}

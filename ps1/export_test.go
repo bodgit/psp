@@ -136,3 +136,9 @@ func scrambleKeys(b, keys, key []byte) {
 
 // SplitRepeats is splitRepeats.
 var SplitRepeats = splitRepeats //nolint:gochecknoglobals
+
+// ErrorCodes and StripBlock are errorCodes and stripBlock.
+var (
+	ErrorCodes = errorCodes //nolint:gochecknoglobals
+	StripBlock = stripBlock //nolint:gochecknoglobals
+)

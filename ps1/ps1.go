@@ -12,6 +12,10 @@
 // changed from the emulator's menu. The template can still be a single-disc
 // game.
 //
+// The parts of a sector that the emulator can work out again, such as its
+// error correction, are left out, as Sony does. A block of sectors is kept
+// whole if any of them doesn't have the usual values.
+//
 // CD audio is kept as it is, so takes about 10 MB a minute, and needs firmware
 // that lets the emulator play it, as Adrenaline does. Options.AudioEncoder
 // compresses it instead, but the package doesn't include an encoder. European

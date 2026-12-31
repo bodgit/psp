@@ -243,8 +243,6 @@ func (d *Disc) toc() []byte {
 		entrySize  = 10
 	)
 
-	bcd := func(n int64) byte { return byte(n/10<<4 | n%10) } //nolint:gosec // n < 100
-
 	kind := func(t track) byte {
 		if t.audio {
 			return audioTrack
@@ -255,9 +253,8 @@ func (d *Disc) toc() []byte {
 
 	b := make([]byte, 0, (len(d.tracks)+3)*entrySize)
 	position := func(kind, point byte, sector int64) {
-		sector += pregapFrames
-		b = append(b, kind, 0, point, 0, 0, 0, 0,
-			bcd(sector/framesPerSecond/secondsPerMin), bcd(sector/framesPerSecond%secondsPerMin), bcd(sector%framesPerSecond))
+		address := sectorAddress(sector)
+		b = append(append(b, kind, 0, point, 0, 0, 0, 0), address[:]...)
 	}
 
 	var discType byte
