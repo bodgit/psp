@@ -47,6 +47,9 @@ const (
 // decryptLoader returns the ELF in b, a PS1 Classic's DATA.PSP. It's encrypted
 // with the game's own key, which custom firmware can't supply for a converted
 // game, whereas it runs the ELF as it is.
+//
+// The steps and keys are those documented by PPSSPP's PrxDecrypter.cpp, where
+// this is a type 5 PRX, and by libkirk.
 func decryptLoader(b, key []byte) ([]byte, error) {
 	if len(b) < loaderHeaderSize {
 		return nil, fmt.Errorf("%w: template DATA.PSP is truncated", ErrFormat)

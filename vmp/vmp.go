@@ -129,7 +129,8 @@ func (w *writer) Close() error {
 }
 
 // signature returns the signature of the VMP file b. It's a HMAC of the file,
-// without the signature, using a key made from the seed.
+// without the signature, using a key made from the seed. The method and keys
+// were found by the authors of vita-mcr2vmp.
 func signature(b []byte) ([]byte, error) {
 	var (
 		aesKey = []byte("\xab\x5a\xbc\x9f\xc1\xf4\x9d\xe6\xa0\x51\xdb\xae\xfa\x51\x88\x59")
