@@ -276,7 +276,7 @@ func unpackDisc(t *testing.T, psar []byte) ([]byte, int, uint32) {
 	le := binary.LittleEndian
 
 	for e := psar[0x4000:blocksOffset]; le.Uint32(e[4:]) != 0; e = e[32:] {
-		offset, size := le.Uint32(e), le.Uint32(e[4:])
+		offset, size := le.Uint32(e), uint32(le.Uint16(e[4:]))
 		if offset != end {
 			t.Errorf("block at %d, want %d", offset, end)
 		}
@@ -297,6 +297,10 @@ func unpackDisc(t *testing.T, psar []byte) ([]byte, int, uint32) {
 
 		if len(b) != blockSize {
 			t.Fatalf("block of %d bytes", len(b))
+		}
+
+		if e[6] == 1 {
+			restoreBlock(b, len(img)/ps1.SectorSize)
 		}
 
 		img = append(img, b...)
@@ -800,5 +804,11 @@ func TestConvertSample(t *testing.T) {
 	img, _ := unpack(t, section(t, convert(t, tmpl, ps1.Options{}, d), pbp.DataPSAR))
 	if int64(len(img)) < d.Size() || int64(len(img)) >= d.Size()+blockSize {
 		t.Errorf("image is %d bytes, want %d", len(img), d.Size())
+	}
+
+	// With one file, the image is that file
+	want, err := os.ReadFile(strings.TrimSuffix(name, ".cue") + ".bin") //nolint:gosec
+	if err == nil && !bytes.HasPrefix(img, want) {
+		t.Error("image doesn't match the disc")
 	}
 }

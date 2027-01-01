@@ -41,6 +41,25 @@ func standardBlock() []byte {
 	return b
 }
 
+// restoreBlock is the reverse of StripBlock, as the emulator does it. first is
+// the address of the first sector.
+func restoreBlock(b []byte, first int) {
+	bcd := func(n int) byte { return byte(n/10<<4 | n%10) } //nolint:gosec
+
+	for i := range 16 {
+		s := b[i*ps1.SectorSize:][:ps1.SectorSize]
+		n := first + i + 150
+
+		copy(s, "\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00")
+		s[12], s[13], s[14] = bcd(n/75/60), bcd(n/75%60), bcd(n%75)
+
+		if s[18]&0x20 == 0 {
+			codes := ps1.ErrorCodes(s)
+			copy(s[edcOffset:], codes[:])
+		}
+	}
+}
+
 // TestErrorCodes checks a sector of zeros, apart from the subheader.
 func TestErrorCodes(t *testing.T) {
 	t.Parallel()
@@ -117,6 +136,10 @@ func TestConvertStrip(t *testing.T) {
 	// The second block has the addresses of the first
 	img := append(standardBlock(), standardBlock()...)
 	psar := section(t, convert(t, newTemplate(t), ps1.Options{ID: gameID}, disc(t, img)), pbp.DataPSAR)
+
+	if got, _ := unpack(t, psar); !bytes.Equal(got, img) {
+		t.Error("wrong image")
+	}
 
 	for i, want := range []uint32{1, 0} {
 		if got := binary.LittleEndian.Uint32(psar[0x4004+i*32:]) >> 16; got != want {

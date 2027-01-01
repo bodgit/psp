@@ -9,12 +9,12 @@ import (
 const (
 	// Layout of a mode 2 sector. Form 1 has 2048 bytes of data, then an
 	// EDC and ECC. Form 2 has more data, and an EDC that's optional.
-	addressOffset       = 12
-	subheaderOffset     = 16
-	subsectorModeOffset = 18
-	edcOffset           = 2072
-	eccPOffset          = 2076
-	eccQOffset          = 2248
+	addressOffset   = 12
+	subheaderOffset = 16
+	submodeOffset   = 18
+	edcOffset       = 2072
+	eccPOffset      = 2076
+	eccQOffset      = 2248
 
 	mode2 = 2
 	form2 = 0x20 // in the submode
@@ -35,7 +35,7 @@ func stripBlock(block []byte, lba int64) bool {
 		s := block[i*SectorSize:][:SectorSize]
 		clear(s[:sectorModeOffset])
 
-		if s[subsectorModeOffset]&form2 == 0 {
+		if s[submodeOffset]&form2 == 0 {
 			clear(s[edcOffset:])
 		}
 	}
@@ -53,7 +53,7 @@ func standardSector(s []byte, lba int64) bool {
 		return false
 	}
 
-	if s[subsectorModeOffset]&form2 != 0 {
+	if s[submodeOffset]&form2 != 0 {
 		return true
 	}
 
